@@ -25,9 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
-from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
 
 TEHRAN = ZoneInfo("Asia/Tehran")
@@ -44,12 +42,14 @@ MAX_GEMINI_PER_RUN = 2
 MAX_PUBLISH_PER_RUN = 4
 ARTICLE_MAX_CHARS = 6000
 
-FEEDS = {
-    "ایسنا": "https://www.isna.ir/rss",
-    "مهر": "https://www.mehrnews.com/rss",
-    "ایرنا": "https://www.irna.ir/rss",
-    "بی‌بی‌سی فارسی": "https://feeds.bbci.co.uk/persian/rss.xml",
-    "ایران اینترنشنال فارسی": "https://www.iranintl.com/fa/feed",
+# Direct website checks only (no RSS, per Reza: RSS was tested and is flawed).
+SITES = {
+    "خبرآنلاین": ("https://www.khabaronline.ir/", r"/news/\d+/"),
+    "ایلنا": ("https://www.ilna.ir/", r"/[^/]+/\d+-"),
+    "دویچه‌وله فارسی": ("https://www.dw.com/fa-ir/", r"/fa-ir/.+/(?:a|live)-\d+"),
+    "رادیو فردا": ("https://www.radiofarda.com/", r"/a/(?:[^/]+/)?\d+\.html"),
+    "بی‌بی‌سی فارسی": ("https://www.bbc.com/persian", r"/persian/(?:articles|live)/"),
+    "ایران اینترنشنال": ("https://www.iranintl.com/fa", r"iranintl\.com/(?:fa/liveblog/|\d{12})"),
 }
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -120,72 +120,23 @@ def article_key(article):
     return hashlib.sha256(norm_title(article.get("title", "")).encode()).hexdigest()
 
 
-def tagname(element):
-    return element.tag.split("}")[-1].lower()
-
-
-def first_text(element, names):
-    for child in element.iter():
-        if tagname(child) in names and child.text:
-            value = clean(child.text)
-            if value:
-                return value
-    return ""
-
-
-def feed_image(element):
-    for child in element.iter():
-        name = tagname(child)
-        url = child.attrib.get("url", "")
-        if name in ("thumbnail", "content", "enclosure") and url.startswith("http"):
-            typ = child.attrib.get("type", "")
-            if name != "enclosure" or not typ or typ.startswith("image/"):
-                return url
-    return ""
-
-
-def parse_date(element):
-    value = first_text(element, {"pubdate", "published", "updated", "date"})
-    if not value:
-        return None
-    try:
-        dt = parsedate_to_datetime(value)
-    except Exception:
-        try:
-            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except Exception:
-            return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=TEHRAN)
-    return dt.astimezone(TEHRAN)
-
-
-def parse_feed(content, source):
-    root = ET.fromstring(content)
-    result = []
-    for el in root.iter():
-        if tagname(el) not in ("item", "entry"):
+def parse_site(content, source, base_url, link_pattern):
+    """Extract article links/titles directly from a site's homepage HTML."""
+    page = content.decode("utf-8", "ignore") if isinstance(content, bytes) else content
+    pattern = re.compile(link_pattern)
+    result, seen = [], set()
+    for href, inner in re.findall(
+            r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', page, re.I | re.S):
+        link = urllib.parse.urljoin(base_url, html.unescape(href).strip())
+        link = link.split("#")[0] if "liveblog" not in link else link
+        title = clean(inner)
+        if len(title) < 25 or link in seen or not pattern.search(link):
             continue
-        title = first_text(el, {"title"})
-        link = first_text(el, {"guid", "id"})
-        for child in el.iter():
-            if tagname(child) == "link":
-                href = child.attrib.get("href", "")
-                if href and child.attrib.get("rel", "alternate") in ("alternate", ""):
-                    link = href
-                    break
-                if child.text and child.text.strip():
-                    link = child.text.strip()
-                    break
-        link = html.unescape(link).strip()
-        pub = parse_date(el)
-        if title and link.startswith("http"):
-            result.append({"title": title, "link": link,
-                           "description": first_text(
-                               el, {"description", "summary", "encoded", "content"})[:5000],
-                           "image": feed_image(el),
-                           "published": pub.isoformat() if pub else "",
-                           "source": source})
+        seen.add(link)
+        result.append({"title": title[:300], "link": link, "description": "",
+                       "image": "", "published": "", "source": source})
+        if len(result) >= 40:
+            break
     return result
 
 
@@ -363,10 +314,10 @@ def run_once():
     greeting_jobs(state)
 
     candidates = []
-    for source, url in FEEDS.items():
+    for source, (url, link_pattern) in SITES.items():
         try:
-            content, _ = http_get(url)
-            items = parse_feed(content, source)
+            content, final_url = http_get(url)
+            items = parse_site(content, source, final_url, link_pattern)
             log.info("%s: %s خبر", source, len(items))
             for article in items:
                 if not is_recent(article):
