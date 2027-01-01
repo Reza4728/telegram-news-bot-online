@@ -6,19 +6,16 @@ spec = importlib.util.spec_from_file_location(
 bot = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bot)
 
-SAMPLE_FEED = b"""<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0"><channel>
-<item><title>\xd9\x85\xd8\xb0\xd8\xa7\xda\xa9\xd8\xb1\xd8\xa7\xd8\xaa \xd8\xa7\xdb\x8c\xd8\xb1\xd8\xa7\xd9\x86</title>
-<link>https://example.com/1</link>
-<description>\xd8\xaa\xd9\x88\xd8\xb6\xdb\x8c\xd8\xad \xd8\xae\xd8\xa8\xd8\xb1</description>
-<pubDate>Thu, 01 Jan 2027 08:00:00 +0330</pubDate></item>
-</channel></rss>"""
+SAMPLE_SITE = """<html><body>
+<a href="/news/123/title">مذاکرات ایران و آمریکا در تهران آغاز شد</a>
+<a href="/about">درباره ما</a>
+</body></html>"""
 
 
-def test_parse_feed():
-    items = bot.parse_feed(SAMPLE_FEED, "تست")
+def test_parse_site():
+    items = bot.parse_site(SAMPLE_SITE, "تست", "https://example.com/", r"/news/\d+/")
     assert len(items) == 1
-    assert items[0]["link"] == "https://example.com/1"
+    assert items[0]["link"] == "https://example.com/news/123/title"
     assert items[0]["source"] == "تست"
 
 
