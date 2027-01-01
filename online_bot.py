@@ -9,7 +9,8 @@ Free-tier design:
   unless ALLOW_RULE_ONLY=1.
 - Secrets come from environment variables (GitHub Secrets in Actions):
   TELEGRAM_BOT_TOKEN, GEMINI_API_KEY. Never commit them.
-- DRY_RUN=1 by default: nothing is sent to Telegram. Set DRY_RUN=0 only
+- Real publishing enabled by Reza on 2027-01-01 (NAS version to be stopped).
+  Set FORCE_DRY_RUN=1 to test without sending to Telegram.
   after Reza approves going live, to avoid duplicating the NAS bot.
 - State (posted/reviewed/greetings) lives in state.json, committed back
   to the repository by the workflow.
@@ -34,7 +35,8 @@ CHANNEL = os.getenv("TELEGRAM_CHANNEL", "@khabaronlineirn")
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-DRY_RUN = os.getenv("DRY_RUN", "1") not in ("0", "false", "False")
+# Publishing enabled by Reza (2027-01-01); workflow DRY_RUN default is ignored.
+DRY_RUN = os.getenv("FORCE_DRY_RUN", "0") in ("1", "true", "True")
 ALLOW_RULE_ONLY = os.getenv("ALLOW_RULE_ONLY", "0") in ("1", "true", "True")
 STATE_FILE = os.getenv("STATE_FILE", "state.json")
 MAX_CANDIDATES = 16
