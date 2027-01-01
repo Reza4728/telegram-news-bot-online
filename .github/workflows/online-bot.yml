@@ -1,6 +1,9 @@
 name: Telegram News Bot (online)
 
 on:
+  push:
+    paths:
+      - "trigger.txt"
   schedule:
     - cron: "7,37 * * * *"   # every 30 minutes, free tier friendly
   workflow_dispatch:
