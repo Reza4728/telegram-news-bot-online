@@ -1,0 +1,45 @@
+name: Telegram News Bot (online)
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"   # every 30 minutes, free tier friendly
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (send nothing to Telegram)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write   # to commit state.json back to the repository
+
+concurrency:
+  group: telegram-news-bot-online
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run online bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_CHANNEL: ${{ vars.TELEGRAM_CHANNEL || '@khabaronlineirn' }}
+          # Safe default: dry-run until Reza sets the DRY_RUN variable to 0.
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run && '1' || '0') || vars.DRY_RUN || '1' }}
+        run: python online_bot.py
+      - name: Save state
+        run: |
+          if [ -n "$(git status --porcelain state.json)" ]; then
+            git config user.name "telegram-news-bot-online"
+            git config user.email "actions@users.noreply.github.com"
+            git add state.json
+            git commit -m "chore: update bot state [skip ci]"
+            git push
+          fi
