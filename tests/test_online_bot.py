@@ -83,6 +83,19 @@ def test_scheduled_jobs_once_per_day(monkeypatch=None):
     assert len(calls) == 1  # 20:00 slot once; stale 09/14 slots skipped
 
 
+def test_source_diversity_rotation():
+    by_source = {s: [({"source": s, "title": f"{s}-{i}"}, f"{s}{i}")
+                     for i in range(3)]
+                 for s in ("خبرآنلاین", "ایلنا", "رادیو فردا")}
+    first = bot.interleave_candidates(by_source, offset=0)
+    # First Gemini slots go to different sources, not all Khabar Online.
+    assert [a["source"] for a, _ in first[:3]] == ["خبرآنلاین", "ایلنا", "رادیو فردا"]
+    # Next half-hour slot starts from the next source.
+    second = bot.interleave_candidates(by_source, offset=1)
+    assert second[0][0]["source"] == "ایلنا"
+    assert len(first) == 9
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
