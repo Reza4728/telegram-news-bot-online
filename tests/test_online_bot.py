@@ -32,8 +32,8 @@ def test_near_duplicate():
                               "توافق آتش‌بس میان ایران و آمریکا امضا گردید")
 
 
-def test_dry_run_is_default():
-    assert bot.DRY_RUN is True
+def test_publishing_enabled_by_default():
+    assert bot.DRY_RUN is False
 
 
 def test_parse_model_json_gate():
