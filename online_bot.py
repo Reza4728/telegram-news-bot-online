@@ -450,6 +450,28 @@ def scheduled_jobs(state):
             log.warning("قابلیت %s ناموفق: %s", name, str(exc)[:170])
 
 
+def interleave_candidates(by_source, offset=0):
+    """Round-robin candidates across sources, rotating the start source.
+
+    Without this, candidates stay grouped by source and the per-run Gemini
+    cap is always spent on the first source (Khabar Online), so no other
+    source ever reaches Gemini. The offset rotates with each half-hour
+    slot so consecutive runs start from different sources.
+    """
+    sources = list(by_source)
+    if not sources:
+        return []
+    offset %= len(sources)
+    sources = sources[offset:] + sources[:offset]
+    queues = [list(by_source[s]) for s in sources]
+    result = []
+    while any(queues):
+        for queue in queues:
+            if queue:
+                result.append(queue.pop(0))
+    return result
+
+
 def run_once():
     state = load_state()
     posted = dict.fromkeys(state.get("posted", []))
@@ -459,7 +481,7 @@ def run_once():
         state["daily"] = {"date": today, "summaries": []}
     greeting_jobs(state)
 
-    candidates = []
+    by_source = {}
     for source, (url, link_pattern) in SITES.items():
         try:
             content, final_url = http_get(url)
@@ -473,11 +495,15 @@ def run_once():
                     continue
                 if key in posted or key in reviewed:
                     continue
-                candidates.append((article, key))
+                by_source.setdefault(source, []).append((article, key))
         except Exception as exc:
             log.warning("منبع %s ناموفق: %s", source, str(exc)[:130])
 
-    candidates.sort(key=lambda x: x[0].get("published", ""), reverse=True)
+    # Interleave sources and rotate the starting source every half hour,
+    # so the 2 Gemini slots per run are shared across all sources.
+    now = now_tehran()
+    offset = (now.hour * 2 + now.minute // 30) % len(SITES)
+    candidates = interleave_candidates(by_source, offset)
     unique, kept_titles = [], []
     for article, key in candidates:
         if any(titles_similar(article["title"], kept) for kept in kept_titles):
@@ -486,9 +512,12 @@ def run_once():
         unique.append((article, key))
 
     gemini_used = published_count = 0
+    published_sources = set()
     for article, key in unique[:MAX_CANDIDATES]:
         if published_count >= MAX_PUBLISH_PER_RUN:
             break
+        if article.get("source") in published_sources:
+            continue  # at most one publish per source per run
         try:
             if not passes_prefilter(article):
                 reviewed[key] = reviewed[article["link"]] = None
@@ -517,6 +546,7 @@ def run_once():
             state["daily"]["summaries"] = (
                 ["• " + summary] + state["daily"].get("summaries", []))[:5]
             published_count += 1
+            published_sources.add(article.get("source"))
             log.info("منتشر شد%s: %s", " (dry-run)" if DRY_RUN else "", article["title"])
         except Exception as exc:
             log.warning("پردازش خبر ناموفق «%s»: %s",
