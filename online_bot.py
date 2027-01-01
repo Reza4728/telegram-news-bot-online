@@ -32,6 +32,7 @@ TEHRAN = ZoneInfo("Asia/Tehran")
 CHANNEL = os.getenv("TELEGRAM_CHANNEL", "@khabaronlineirn")
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "")
+GEMINI_KEY_2 = os.getenv("GEMINI_API_KEY_2", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 # Publishing enabled by Reza (2027-01-01); workflow DRY_RUN default is ignored.
 DRY_RUN = os.getenv("FORCE_DRY_RUN", "0") in ("1", "true", "True")
@@ -223,14 +224,26 @@ def parse_model_json(answer):
     return obj.get("publish") is True and importance >= 4, importance, category[:80], title[:300], summary
 
 
-def analyze_gemini(article):
+def _gemini_request(article, key):
     url = ("https://generativelanguage.googleapis.com/v1beta/models/"
            f"{GEMINI_MODEL}:generateContent")
-    obj = http_post_json(url, {
+    return http_post_json(url, {
         "contents": [{"parts": [{"text": make_prompt(article)}]}],
         "generationConfig": {"temperature": 0.1,
                              "responseMimeType": "application/json"}},
-        headers={"x-goog-api-key": GEMINI_KEY})
+        headers={"x-goog-api-key": key})
+
+
+def analyze_gemini(article):
+    try:
+        obj = _gemini_request(article, GEMINI_KEY)
+    except urllib.error.HTTPError as exc:
+        # Quota exhausted on the first key: fall back to the second key.
+        if exc.code in (429, 403) and GEMINI_KEY_2 and GEMINI_KEY_2 != GEMINI_KEY:
+            log.info("سهمیه کلید اول Gemini تمام شد (%s)؛ استفاده از کلید دوم", exc.code)
+            obj = _gemini_request(article, GEMINI_KEY_2)
+        else:
+            raise
     candidates = obj.get("candidates", [])
     if not candidates:
         raise ValueError("Gemini پاسخ متنی نداد")
@@ -293,7 +306,7 @@ def greeting_jobs(state):
     day = now.date().isoformat()
     greetings = state.setdefault("greetings", {})
     summaries = state.get("daily", {}).get("summaries", [])[:3]
-    if 1 <= now.hour < 9 and greetings.get("goodnight") != day:
+    if now.hour >= 23 and greetings.get("goodnight") != day:
         telegram("sendMessage", {"chat_id": CHANNEL,
                                  "text": "🌙 شب‌بخیر؛ شب آرامی برای شما آرزو می‌کنیم."})
         greetings["goodnight"] = day
@@ -302,6 +315,139 @@ def greeting_jobs(state):
             "\n".join(summaries) or "امروز هم مهم‌ترین خبرها را دنبال می‌کنیم.")
         telegram("sendMessage", {"chat_id": CHANNEL, "text": text[:3500]})
         greetings["goodmorning"] = day
+
+
+# --- Scheduled daily features (rule-based, no Gemini tokens) ---------------
+# The bot runs every 30 minutes; each feature fires on the first run at or
+# after its scheduled Tehran time and is recorded in state["jobs"] so it
+# never posts twice in the same slot/day.
+
+RATES_URL = "https://www.tgju.org/"
+RATES_ITEMS = (("دلار آمریکا", "price_dollar_rl"), ("یورو", "price_eur"),
+               ("طلای ۱۸ عیار (گرم)", "geram18"), ("سکه امامی", "sekee"))
+PROXY_URLS = (
+    "https://raw.githubusercontent.com/ALIILAPRO/MTProtoProxy/main/mtproto.txt",
+    "https://raw.githubusercontent.com/SoliSpirit/mtproto/master/all_proxies.txt",
+)
+VPN_URLS = (
+    "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/verified-iran.txt",
+    "https://raw.githubusercontent.com/Alirewa/V2ray-Configs/main/config.txt",
+)
+
+
+def parse_rates(page):
+    """Extract prices (rials) from tgju.org homepage HTML; {} if not found."""
+    if isinstance(page, bytes):
+        page = page.decode("utf-8", "ignore")
+    rates = {}
+    for label, slug in RATES_ITEMS:
+        m = re.search(r'data-market-nameslug="' + slug + r'"[^>]*data-price="([\d,]+)"', page)
+        if m:
+            rates[label] = int(m.group(1).replace(",", ""))
+    return rates
+
+
+def rates_job():
+    content, _ = http_get(RATES_URL)
+    rates = parse_rates(content)
+    if len(rates) < len(RATES_ITEMS):
+        raise RuntimeError(f"نرخ‌ها کامل خوانده نشد: {list(rates)}")
+    lines = [f"• {label}: {value // 10:,} تومان" for label, value in rates.items()]
+    telegram("sendMessage", {"chat_id": CHANNEL, "text":
+             "💱 نرخ طلا و ارز\n\n" + "\n".join(lines) +
+             "\n\n🗞 منبع: tgju.org"})
+
+
+def parse_proxy_links(text, limit=5):
+    links = []
+    for line in text.splitlines():
+        line = line.strip()
+        if re.match(r"https://t\.me/proxy\?server=[^&\s]+&port=\d+&secret=[0-9a-fA-F]+$", line):
+            links.append(line)
+        if len(links) >= limit:
+            break
+    return links
+
+
+def proxy_job():
+    last = None
+    for url in PROXY_URLS:
+        try:
+            content, _ = http_get(url, timeout=25)
+            links = parse_proxy_links(content.decode("utf-8", "ignore"))
+            if links:
+                telegram("sendMessage", {"chat_id": CHANNEL, "text":
+                         "🔌 پروکسی تلگرام امروز\n\n" + "\n\n".join(links) +
+                         "\n\nروی هر لینک بزنید تا پروکسی فعال شود."})
+                return
+        except Exception as exc:
+            last = exc
+    raise RuntimeError(f"پروکسی معتبر پیدا نشد: {last}")
+
+
+def parse_vpn_configs(text, limit=3):
+    configs = []
+    for line in text.splitlines():
+        line = line.strip()
+        if re.match(r"(vless|vmess|trojan|ss)://\S+$", line) and len(line) < 900:
+            configs.append(line)
+        if len(configs) >= limit:
+            break
+    return configs
+
+
+def vpn_job():
+    last = None
+    for url in VPN_URLS:
+        try:
+            content, _ = http_get(url, timeout=25)
+            configs = parse_vpn_configs(content.decode("utf-8", "ignore"))
+            if configs:
+                body = "\n\n".join(f"```\n{c}\n```" for c in configs)
+                telegram("sendMessage", {"chat_id": CHANNEL, "parse_mode": "Markdown",
+                         "text": "🛡 کانفیگ VPN امروز (v2ray)\n\n" + body +
+                                 "\n\nکانفیگ را کپی و در برنامه v2rayNG یا مشابه وارد کنید."})
+                return
+        except Exception as exc:
+            last = exc
+    raise RuntimeError(f"کانفیگ معتبر پیدا نشد: {last}")
+
+
+def daily_summary_job(state):
+    summaries = state.get("daily", {}).get("summaries", [])
+    if not summaries:
+        log.info("خلاصه پایان روز: امروز خبری منتشر نشده، پست نمی‌زنم")
+        return
+    telegram("sendMessage", {"chat_id": CHANNEL, "text":
+             ("🌃 خلاصه مهم‌ترین خبرهای امروز\n\n" +
+              "\n\n".join(summaries))[:3500]})
+
+
+def scheduled_jobs(state):
+    """Run due daily features; a failure never breaks the news run."""
+    now = now_tehran()
+    day = now.date().isoformat()
+    jobs = state.setdefault("jobs", {})
+    plan = []
+    for hour in (9, 14, 20):
+        plan.append((f"rates-{hour}", hour, 0, rates_job))
+    plan += [("proxy", 12, 0, proxy_job),
+             ("vpn", 18, 0, vpn_job),
+             ("daily-summary", 23, 30, lambda: daily_summary_job(state))]
+    for name, hour, minute, fn in plan:
+        # Fire on the first run after the slot, but skip stale slots
+        # (>90 minutes late) so a late deploy does not burst-post.
+        late = (now.hour * 60 + now.minute) - (hour * 60 + minute)
+        if late < 0 or late > 90:
+            continue
+        if jobs.get(name) == day:
+            continue
+        try:
+            fn()
+            jobs[name] = day
+            log.info("قابلیت زمان‌بندی‌شده انجام شد: %s", name)
+        except Exception as exc:
+            log.warning("قابلیت %s ناموفق: %s", name, str(exc)[:170])
 
 
 def run_once():
@@ -376,6 +522,7 @@ def run_once():
             log.warning("پردازش خبر ناموفق «%s»: %s",
                         article.get("title", "?"), str(exc)[:170])
 
+    scheduled_jobs(state)
     state["posted"] = list(posted)
     state["reviewed"] = list(reviewed)
     save_state(state)
