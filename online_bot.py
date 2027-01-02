@@ -38,9 +38,9 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 DRY_RUN = os.getenv("FORCE_DRY_RUN", "0") in ("1", "true", "True")
 ALLOW_RULE_ONLY = os.getenv("ALLOW_RULE_ONLY", "0") in ("1", "true", "True")
 STATE_FILE = os.getenv("STATE_FILE", "state.json")
-MAX_CANDIDATES = 16
-MAX_GEMINI_PER_RUN = 2
-MAX_PUBLISH_PER_RUN = 4
+MAX_CANDIDATES = 24
+MAX_GEMINI_PER_RUN = 6
+MAX_PUBLISH_PER_RUN = 6
 ARTICLE_MAX_CHARS = 6000
 
 # Direct website checks only (no RSS, per Reza: RSS was tested and is flawed).
@@ -200,7 +200,7 @@ def passes_prefilter(article):
     return any(w in text for w in RELEVANT_KEYWORDS)
 
 
-PROMPT = """تو دبیر خبر فارسی‌زبان، دقیق و بی‌طرف هستی. فقط خبرهای مهم مرتبط با ایران، آمریکا، اسرائیل، جنگ و پیامدهای آن، مذاکرات، آتش‌بس، دیپلماسی، امنیت منطقه، تحریم‌ها، نفت و اقتصاد کلان یا رویدادهای مؤثر بر منطقه را در نظر بگیر. خبر محلی، عمرانی، ورزشی، سرگرمی، تبلیغاتی و آموزشی عمومی را رد کن مگر ارتباط مستقیم و مهمی با موارد بالا داشته باشد. صرف ذکر نام یک کشور یا شخص دلیل انتشار نیست. خبر تأییدنشده را قطعی جلوه نده و اطلاعات، آمار یا نقل‌قول اختراع نکن. اگر متن کافی نیست publish=false بگذار. فقط اهمیت 4 یا 5 قابل انتشار است؛ اهمیت 5 فقط برای رویداد بسیار مهم یا فوری. عنوان خبر منبع فارسی است؛ آن را ترجمه یا بازنویسی نکن. مقدار title_fa باید دقیقاً برابر عنوان اصلی باشد. خلاصه را در 3 تا 5 جمله کوتاه بنویس. خروجی فقط JSON باشد: {"publish":true,"importance":4,"category":"دیپلماسی","title_fa":"عنوان اصلی خبر","summary":"خلاصه فارسی"}"""
+PROMPT = """تو دبیر خبر فارسی‌زبان، دقیق و بی‌طرف هستی. فقط خبرهای مهم مرتبط با ایران، آمریکا، اسرائیل، جنگ و پیامدهای آن، مذاکرات، آتش‌بس، دیپلماسی، امنیت منطقه، تحریم‌ها، نفت و اقتصاد کلان یا رویدادهای مؤثر بر منطقه را در نظر بگیر. خبر محلی، عمرانی، ورزشی، سرگرمی، تبلیغاتی و آموزشی عمومی را رد کن مگر ارتباط مستقیم و مهمی با موارد بالا داشته باشد. صرف ذکر نام یک کشور یا شخص دلیل انتشار نیست. خبر تأییدنشده را قطعی جلوه نده و اطلاعات، آمار یا نقل‌قول اختراع نکن. اگر متن کافی نیست publish=false بگذار. اهمیت 3 تا 5 قابل انتشار است؛ در شرایط جنگی پوشش گسترده مهم است و خبرهای حمله، تلفات، خسارت، پدافند، واکنش مقامات و تحولات میدانی را حتی با اهمیت 3 منتشر کن. اگر خبر از منبع رسمی تأیید نشده یا شایعه است، publish=true بگذار ولی در ابتدای خلاصه بنویس «⚠️ تأیید نشده:» و قطعی جلوه‌اش نده. عنوان خبر منبع فارسی است؛ آن را ترجمه یا بازنویسی نکن. مقدار title_fa باید دقیقاً برابر عنوان اصلی باشد. خلاصه را در 3 تا 5 جمله کوتاه بنویس. خروجی فقط JSON باشد: {"publish":true,"importance":4,"category":"دیپلماسی","title_fa":"عنوان اصلی خبر","summary":"خلاصه فارسی"}"""
 
 
 def make_prompt(article):
@@ -221,7 +221,7 @@ def parse_model_json(answer):
     category = clean(obj.get("category", "سایر"))
     if importance not in (1, 2, 3, 4, 5) or not summary or len(summary) > 1100:
         raise ValueError("خروجی مدل نامعتبر است")
-    return obj.get("publish") is True and importance >= 4, importance, category[:80], title[:300], summary
+    return obj.get("publish") is True and importance >= 3, importance, category[:80], title[:300], summary
 
 
 def _gemini_request(article, key):
@@ -536,7 +536,7 @@ def run_once():
             else:
                 log.info("بدون کلید Gemini و بدون حالت قانون‌محور، انتشار انجام نمی‌شود")
                 break
-            if not publish or (1 <= now_tehran().hour < 9 and importance < 5):
+            if not publish:
                 reviewed[key] = reviewed[article["link"]] = None
                 log.info("رد خبر: %s | اهمیت %s", article["title"], importance)
                 continue
